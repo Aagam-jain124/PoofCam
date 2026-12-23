@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Poofcam - vanish from video calls",
+  "version": "1.1.0",
+  "description": "22 live camera effects for video calls. Everything runs on your computer.",
+  "icons": { "128": "icons/128.png" },
+  "action": { "default_title": "Open Poofcam studio", "default_icon": "icons/128.png" },
+  "background": { "service_worker": "background.js" },
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
+  "content_scripts": [
+    {
+      "matches": ["https://meet.google.com/*","https://*.zoom.us/*","https://teams.microsoft.com/*","https://teams.live.com/*","https://teams.cloud.microsoft/*","https://discord.com/*","https://meet.jit.si/*","https://*.whereby.com/*","https://webcamtests.com/*","http://localhost/*"],
+      "js": ["lib/vision_wasm_internal.js","lib/vision.js","inpaint.js","engine.js","ui.js","inject.js"],
+      "run_at": "document_start", "world": "MAIN", "all_frames": true
+    },
+    {
+      "matches": ["https://meet.google.com/*","https://*.zoom.us/*","https://teams.microsoft.com/*","https://teams.live.com/*","https://teams.cloud.microsoft/*","https://discord.com/*","https://meet.jit.si/*","https://*.whereby.com/*","https://webcamtests.com/*","http://localhost/*"],
+      "js": ["bridge.js"], "run_at": "document_start", "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [{ "resources": ["lib/*"], "matches": ["https://*/*","http://localhost/*"] }]
+}
