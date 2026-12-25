@@ -6,3 +6,10 @@ addEventListener('message', async (e) => {
   for (const [k, p] of Object.entries(FILES)) out[k] = await (await fetch(chrome.runtime.getURL(p))).arrayBuffer();
   window.postMessage({ poofcam: 'assets', out }, location.origin, Object.values(out));
 });
+// meme requests go on to the extension, which stores them
+addEventListener('message', async (e) => {
+  if (e.source !== window || e.data?.poofcam !== 'store') return;
+  let reply;
+  try { reply = await chrome.runtime.sendMessage({ poofcam: e.data.req }); } catch { reply = { error: 'Reload this page: the extension was updated' }; }
+  window.postMessage({ poofcam: 'stored', id: e.data.id, reply }, location.origin);
+});

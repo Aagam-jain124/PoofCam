@@ -8,6 +8,12 @@
     addEventListener('message', on);
     postMessage({ poofcam: 'need-assets' }, location.origin);
   });
+  let ticket = 0;
+  window.__poofStore = (req) => new Promise((res) => {
+    const id = ++ticket, on = (e) => { if (e.source === window && e.data?.poofcam === 'stored' && e.data.id === id) { removeEventListener('message', on); res(e.data.reply); } };
+    addEventListener('message', on);
+    postMessage({ poofcam: 'store', id, req }, location.origin);
+  });
   const real = md.getUserMedia.bind(md);
   md.getUserMedia = async (constraints) => {
     const stream = await real(constraints);

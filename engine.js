@@ -7,18 +7,30 @@ const rnd = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return 
 const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 const ctx2d = (c, o) => c.getContext('2d', o);
 
+// id, name, tab
 const EFFECTS = [
-  ['disperse','Disperse','✨','exit'], ['hole','Black hole','🕳️'], ['clones','Clones','👥'], ['birds','Crows','🐦‍⬛','exit'],
-  ['temple','Crimson gate','⛩️'], ['lightning','Lightning','⚡'], ['portal','Portal','🌀','exit'], ['aura','Power up','🔥'],
-  ['orb','Energy orb','🔵'], ['armour','Armour','🛡️'], ['shields','Spell shields','🔯'], ['butterflies','Butterflies','🦋','exit'],
-  ['dash','Lightning dash','💨','exit'], ['log','Log swap','🪵','exit'], ['timestop','Time stop','⏱️'], ['neon','Neon','🌈'],
-  ['burn','Burn','♨️','exit'], ['shatter','Shatter','💠','exit'], ['sand','Sand','⏳','exit'], ['ink','Ink','💧','exit'],
-  ['eyes','Crimson eyes','👁️'], ['coderain','Code rain','🧬'],
-].map(([id, name, icon, kind]) => ({ id, name, icon, exit: kind === 'exit' }));
+  ['disperse','Disperse','vanish'], ['teleport','Teleport','vanish'], ['vortex','Vortex','vanish'], ['melt','Melt','vanish'],
+  ['portal','Portal','vanish'], ['dash','Lightning dash','vanish'], ['birds','Crows','vanish'], ['butterflies','Butterflies','vanish'],
+  ['shatter','Shatter','vanish'], ['burn','Burn','vanish'], ['sand','Sand','vanish'], ['ink','Ink','vanish'], ['log','Log swap','vanish'],
+  ['aura','Power up','powers'], ['laser','Laser eyes','powers'], ['fire','Fire hands','powers'], ['dragon','Dragon','powers'],
+  ['wings','Wings','powers'], ['echo','Echo trail','powers'], ['lightning','Lightning','powers'], ['orb','Energy orb','powers'],
+  ['shields','Rune shields','powers'], ['clones','Clones','powers'], ['ravana','Ravana','powers'], ['armour','Armour','powers'], ['eyes','Crimson eyes','powers'],
+  ['galaxy','Galaxy body','worlds'], ['cloak','Invisibility','worlds'], ['hologram','Hologram','worlds'], ['hole','Black hole','worlds'],
+  ['frost','Deep freeze','worlds'], ['temple','Crimson gate','worlds'], ['timestop','Time stop','worlds'], ['neon','Neon','worlds'],
+  ['coderain','Data storm','worlds'],
+  ...[['meme','Meme pop-up'],['bighead','Big head'],['pinhead','Tiny head'],['googly','Googly eyes'],['disguise','Disguise'],['clown','Clown'],['potato','Veggie face'],
+    ['dizzy','Dizzy'],['steam','Steaming mad'],['tears','Cry river'],['ears','Animal ears'],['cash','Money rain']].map(([a, b]) => [a, b, 'comedy']),
+].map(([id, name, tab]) => ({ id, name, tab, exit: tab === 'vanish' }));
+const BY_ID = Object.fromEntries(EFFECTS.map((e) => [e.id, e]));
+// drawing order when effects are combined: head shape, then rooms, then your body, then things around and on you
+const ORDER = ['bighead','pinhead','hole','temple','coderain','timestop','galaxy','hologram','frost','neon','cloak','echo','clones','ravana','wings','aura','armour','eyes',
+  'potato','googly','disguise','clown','ears','tears','steam','dizzy','shields','orb','fire','laser','lightning','dragon','cash'];
+const MAX_LAYERS = 4;
 
 const S = {
-  active: null, shown: null, p: 0, since: 0, gestures: true, t: 0,
-  face: null, hands: [], ready: false, error: null, listeners: new Set(),
+  active: null, shown: null, p: 0, since: 0, combo: [], layers: new Map(), variant: {}, cal: { hold: 850, size: 1, lift: 0, edge: 0 }, home: null, gestures: true, t: 0,
+  timer: { off: 0, delay: 0 }, pending: new Map(), ends: new Map(), locked: false,
+  face: null, hands: [], seen: null, teaching: null, tools: {}, tag: '', backdrop: null, hud: null, ready: false, error: null, listeners: new Set(),
 };
 const emit = () => S.listeners.forEach((f) => f());
 
@@ -32,7 +44,7 @@ function size(w, h) {
   [frame, person, work, plate, sil, tmp] = [0,1,2,3,4,5].map(() => canvas(W, H));
   fx = ctx2d(frame); px = ctx2d(person); wx = ctx2d(work); plx = ctx2d(plate); slx = ctx2d(sil); tx = ctx2d(tmp);
   mask = canvas(256, 144); mx = ctx2d(mask, { willReadFrequently: true });
-  hasMask = false; plateLocked = false; parts = null; guess = job = null; learned = 0;
+  hasMask = false; plateLocked = false; parts = null; guess = job = null; learned = 0; gain = [1, 1, 1];
 }
 
 // ---------- models ----------
@@ -52,7 +64,7 @@ async function load(getAssets) {
     seg = await make(V.ImageSegmenter, a.person, { outputConfidenceMasks: true, outputCategoryMask: false });
     S.ready = true; emit();
     try { faceDet = await make(V.FaceDetector, a.face); } catch (e) { console.warn('[Poofcam] face tracking off', e); }
-    try { handDet = await make(V.HandLandmarker, a.hand, { numHands: 2 }); } catch (e) { console.warn('[Poofcam] hand tracking off', e); }
+    try { handDet = await make(V.HandLandmarker, a.hand, { numHands: 2, minHandDetectionConfidence: .4, minHandPresenceConfidence: .4 }); } catch (e) { console.warn('[Poofcam] hand tracking off', e); }
     emit();
   })().catch((e) => { S.error = String(e); console.error('[Poofcam]', e); emit(); });
 }
@@ -61,7 +73,7 @@ let lastTs = 0, count = 0;
 const stamp = () => (lastTs = Math.max(lastTs + 1, Math.round(performance.now())));
 
 function analyse() {
-  const busy = S.shown !== null;
+  const busy = S.shown !== null || S.layers.size > 0 || roomTools() || S.tools.soft || S.tools.privacy;
   count++;
   if (seg && (busy || !hasMask || learned < 10 || count % 3 === 0)) {
     seg.segmentForVideo(frame, stamp(), (r) => {
@@ -73,29 +85,100 @@ function analyse() {
       let x0 = m.width, x1 = 0, y0 = m.height, y1 = 0;
       for (let i = 0; i < data.length; i++) {
         const v = prev ? data[i] * .75 + prev[i] * .25 : data[i]; cur[i] = v;
-        img.data[i * 4 + 3] = 255 * ease(clamp((v - .3) / .45));
+        img.data[i * 4 + 3] = 255 * ease(clamp((v - .3 - S.cal.edge) / .45));
         if (v > .6) { const cx = i % m.width, cy = (i / m.width) | 0; if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy; }
       }
       maskData = cur; mx.putImageData(img, 0, 0); hasMask = true;
       if (x1 > x0) box = { x: x0 / m.width, y: y0 / m.height, w: (x1 - x0) / m.width, h: (y1 - y0) / m.height };
     });
-    learnPlate();
+    const t = performance.now();
+    if (hasMask && t - measuredAt > 80) { measuredAt = t; matchExposure(); learnPlate(); }
   }
-  if (faceDet && count % 3 === 1 && (S.shown === 'eyes' || S.shown === 'armour')) {
+  const anchored = on('eyes', 'armour', 'laser', 'wings', 'bighead', 'pinhead', 'googly', 'disguise', 'clown', 'potato', 'dizzy', 'steam', 'tears', 'ears') || S.calibrating || S.tools.privacy || S.tools.framing;
+  if (faceDet && ((anchored && count % 3 === 1) || ((S.gestures || window.__poofMemes.visible()) && count % 6 === 3))) {
     const d = faceDet.detectForVideo(frame, stamp()).detections[0];
-    if (d) S.face = { eyes: d.keypoints.slice(0, 2).map((k) => ({ x: k.x * W, y: k.y * H })), x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height };
+    if (d) {
+      const k = d.keypoints.map((q) => ({ x: q.x * W, y: q.y * H }));
+      let n = { eyes: k.slice(0, 2), mouth: k[3], x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, at: performance.now() };
+      const o = S.face;
+      if (o && n.at - o.at < 600) {
+        // steady when you are still, quick when you move
+        const a = clamp(.3 + Math.hypot(n.x - o.x, n.y - o.y) / n.w * 4), m = (u, v) => u + (v - u) * a, pt = (u, v) => ({ x: m(u.x, v.x), y: m(u.y, v.y) });
+        n = { eyes: [pt(o.eyes[0], n.eyes[0]), pt(o.eyes[1], n.eyes[1])], mouth: pt(o.mouth, n.mouth), x: m(o.x, n.x), y: m(o.y, n.y), w: m(o.w, n.w), h: m(o.h, n.h), at: n.at };
+      }
+      S.face = n;
+    }
   }
-  const wantHands = S.gestures || S.shown === 'orb' || S.shown === 'shields';
-  if (handDet && wantHands && count % 2 === 0) {
-    S.hands = handDet.detectForVideo(frame, stamp()).landmarks;
-    if (S.gestures) gestures();
+  const wantHands = S.gestures || S.teaching || on('orb', 'shields', 'fire', 'laser');
+  if (handDet && wantHands && count % (S.hands.length ? 2 : 4) === 0) {
+    const r = handDet.detectForVideo(frame, stamp()), now = performance.now();
+    const found = smooth(r.landmarks.map((l, i) => ({ p: l.map((q) => ({ x: q.x * W, y: q.y * H })), w: r.worldLandmarks[i] })), now);
+    S.hands = found.map((h) => h.p.map((q) => ({ x: q.x / W, y: q.y / H })));
+    S.seen = found[0] || null;
+    if (S.teaching) S.teaching(found);
+    else if (S.gestures) gestures(found);
   }
+}
+
+// Cameras brighten and darken on their own, most of all when you leave the picture. `gain` is how
+// much brighter each colour is now than in the saved room, measured on the wall you are not covering.
+const SW = 64, SH = 36;
+let gain = [1, 1, 1], probes = null, spare = null, measuredAt = 0;
+function matchExposure() {
+  probes ||= [0, 1, 2].map(() => ctx2d(canvas(SW, SH), { willReadFrequently: true }));
+  const [live, room, you] = probes;
+  live.drawImage(frame, 0, 0, SW, SH);
+  room.clearRect(0, 0, SW, SH); room.drawImage(plate, 0, 0, SW, SH);
+  you.clearRect(0, 0, SW, SH);
+  for (const [dx, dy] of [[0,0],[3,0],[-3,0],[0,3],[0,-3],[3,-3],[-3,-3]]) you.drawImage(mask, dx, dy, SW, SH);
+  const [a, b, m] = probes.map((p) => p.getImageData(0, 0, SW, SH).data), cells = [[], [], []];
+  for (let cy = 0; cy < SH; cy += 4) for (let cx = 0; cx < SW; cx += 4) {
+    const now = [0, 0, 0], then = [0, 0, 0]; let n = 0;
+    for (let y = cy; y < cy + 4; y++) for (let x = cx; x < cx + 4; x++) {
+      const i = (y * SW + x) * 4;
+      // skip you, parts of the room not seen yet, and burnt-out or black pixels
+      if (m[i + 3] > 40 || b[i + 3] < 200 || Math.max(a[i], a[i + 1], a[i + 2], b[i], b[i + 1], b[i + 2]) > 247 || a[i] + a[i + 1] + a[i + 2] < 24) continue;
+      for (let c = 0; c < 3; c++) { now[c] += a[i + c]; then[c] += b[i + c]; }
+      n++;
+    }
+    if (n >= 8) for (let c = 0; c < 3; c++) cells[c].push(now[c] / Math.max(1, then[c]));
+  }
+  if (cells[0].length < 6) return;
+  // the middle value ignores things that moved
+  gain = cells.map((list, c) => {
+    const next = clamp(list.sort((p, q) => p - q)[list.length >> 1], .5, 2);
+    return Math.abs(next / gain[c] - 1) > .03 ? next : gain[c] + (next - gain[c]) * .3;
+  });
+}
+function applyGain(ctx, g) {
+  if (g.every((v) => Math.abs(v - 1) < .01)) return;
+  const down = g.map((v) => Math.round(255 * Math.min(1, v))), up = g.map((v) => Math.round(255 * clamp(v - 1)));
+  const paint = (c, mode, colour) => { c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = mode; c.fillStyle = `rgb(${colour})`; c.fillRect(0, 0, W, H); c.restore(); };
+  const brighter = up.some((v) => v > 0);
+  if (brighter) {
+    if (spare?.width !== W || spare.height !== H) spare = canvas(W, H);
+    const s = ctx2d(spare); s.globalCompositeOperation = 'copy'; s.drawImage(ctx.canvas, 0, 0); s.globalCompositeOperation = 'source-over';
+    paint(s, 'multiply', up);
+  }
+  if (down.some((v) => v < 255)) paint(ctx, 'multiply', down);
+  if (brighter) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(spare, 0, 0); ctx.restore(); }
+}
+// Where the webcam allows it, stop it from adjusting by itself at all.
+let camera = null;
+const lockModes = [['exposureMode', 'exposureTime'], ['whiteBalanceMode', 'colorTemperature']];
+const canLock = () => !!camera?.getCapabilities?.().exposureMode?.includes('manual');
+async function lockCamera(on) {
+  const caps = camera.getCapabilities(), now = camera.getSettings(), set = {}, mode = on ? 'manual' : 'continuous';
+  for (const [key, value] of lockModes) if (caps[key]?.includes(mode)) { set[key] = mode; if (on && now[value]) set[value] = now[value]; }
+  await camera.applyConstraints({ advanced: [set] });
+  S.locked = on; emit();
 }
 
 // Background memory: keep updating the pixels that are not you.
 function learnPlate() {
   if (!hasMask || plateLocked) return;
   tx.globalCompositeOperation = 'source-over'; tx.clearRect(0, 0, W, H); tx.drawImage(frame, 0, 0);
+  applyGain(tx, gain.map((v) => 1 / v));  // store everything at the saved room's brightness
   tx.globalCompositeOperation = 'destination-out'; tx.filter = `blur(${W / 100}px)`;
   const g = W * .045;
   for (const [dx, dy] of [[0,0],[g,0],[-g,0],[0,g],[0,-g],[g,-g],[-g,-g]]) tx.drawImage(mask, dx, dy, W, H);
@@ -111,7 +194,7 @@ function fillRoom(budget) {
     if (learned < 8) return;
     // redo it now and then, and soon after you shift in your seat (more of the wall is visible then)
     const moved = Math.abs(box.x + box.w / 2 - filledX) > .06;
-    if (guess && (S.shown || learned - filledAt < (moved ? 40 : 600))) return;
+    if (guess && (S.shown || S.layers.size || learned - filledAt < (moved ? 40 : 600))) return;
     filledX = box.x + box.w / 2;
     const small = canvas(640, Math.round(640 * H / W)), s = ctx2d(small, { willReadFrequently: true });
     s.drawImage(plate, 0, 0, small.width, small.height);
@@ -126,45 +209,72 @@ function fillRoom(budget) {
     job = null; return;
   }
 }
-function drawPlate(c) {
+function drawPlate(c) { rawPlate(c); applyGain(c, gain); treatRoom(c); }
+function rawPlate(c) {
   if (plateLocked) return c.drawImage(plate, 0, 0);
   if (!guess && job) fillRoom(8000);  // vanishing before it is ready: finish now
   if (!guess) { c.save(); c.filter = `blur(${W / 25}px)`; c.drawImage(plate, 0, 0); c.restore(); c.drawImage(plate, 0, 0); return; }
   c.drawImage(plate, 0, 0); c.drawImage(guess, 0, 0, W, H);
 }
-function captureRoom() { plx.drawImage(frame, 0, 0); plateLocked = true; }
+function captureRoom() { plx.drawImage(frame, 0, 0); plateLocked = true; gain = [1, 1, 1]; }
 
 // ---------- gestures ----------
-let pose = null, poseAt = 0, fired = 0, armed = 0, snappedAt = -1e9;
-// A snap: thumb and middle finger pressed together, then the middle finger whips down into the palm.
-function snapped(h, now) {
-  const d = (a, b) => Math.hypot((h[a].x - h[b].x) * W, (h[a].y - h[b].y) * H), palm = d(0, 9) || 1;
-  if (d(4, 12) < palm * .32 && d(12, 0) > palm * 1.15) { armed = now; return false; }
-  if (armed && now - armed < 600 && d(4, 12) > palm * .5 && d(12, 0) < palm * 1.15) { armed = 0; return true; }
-  return false;
+// Steady the landmarks: heavy smoothing for a still hand, almost none for a moving one.
+let before = [];
+function smooth(found, now) {
+  const out = found.map((h) => {
+    const old = before.find((o) => now - o.t < 250 && Math.hypot(o.p[0].x - h.p[0].x, o.p[0].y - h.p[0].y) < W * .12);
+    if (!old) return { ...h, t: now };
+    const move = Math.hypot(h.p[9].x - old.p[9].x, h.p[9].y - old.p[9].y) / W, a = clamp(.45 + move * 18);
+    const mix = (n, o) => n.map((q, i) => ({ x: o[i].x + (q.x - o[i].x) * a, y: o[i].y + (q.y - o[i].y) * a, z: (o[i].z || 0) + ((q.z || 0) - (o[i].z || 0)) * a }));
+    return { p: mix(h.p, old.p), w: mix(h.w, old.w), t: now };
+  });
+  before = out; return out;
 }
-function classify(h) {
-  const d = (a, b) => Math.hypot(h[a].x - h[b].x, h[a].y - h[b].y);
-  const up = [8, 12, 16, 20].map((t) => d(t, 0) > d(t - 2, 0) * 1.15);
-  const [i, m, r, p] = up;
-  if (!i && !m && !r && !p) return 'orb';
-  if (i && m && !r && !p) {
-    const crossed = (h[8].x - h[12].x) * (h[5].x - h[9].x) < 0;
-    return crossed ? 'hole' : d(8, 12) > d(5, 9) * 1.3 ? 'clones' : null;
-  }
-  if (i && m && r && p && d(8, 20) > d(5, 17) * 1.4) return 'shields';
-  return null;
-}
-function gestures() {
+const G = window.__poofGestures, track = G.tracker();
+const EFFECT_OF = Object.fromEntries(G.LIST.map(([g, fx]) => [g, fx]));
+function gestures(hands) {
   const now = performance.now();
-  if (now - snappedAt > 2500 && S.hands.some((h) => snapped(h, now))) { snappedAt = now; pose = null; toggle('disperse'); return; }
-  if (now - snappedAt < 3500 || now - armed < 600) return;  // the hand after a snap looks like a fist
-  const g = S.hands[0] ? classify(S.hands[0]) : null;
-  if (g !== pose) { pose = g; poseAt = now; return; }
-  if (g && poseAt && now - poseAt > 900 && now - fired > 2500) { fired = now; poseAt = 0; toggle(g); }
+  const f = S.face && now - S.face.at < 3000 ? { eyes: S.face.eyes, mouth: S.face.mouth, w: S.face.w } : null;
+  const r = track(hands, f, now, W, H, S.cal.hold);
+  S.hud = r.pose ? { gesture: r.pose, effect: EFFECT_OF[r.pose] || r.pose, progress: r.fire ? 1 : r.progress, at: now } : S.hud && now - S.hud.at < 700 ? S.hud : null;
+  if (r.fire) toggle(EFFECT_OF[r.fire] || r.fire);
 }
 
-function toggle(id) { S.active = S.active === id ? null : id; emit(); }
+function toggle(id) {
+  const e = BY_ID[id]; if (!e) return;
+  if (id === 'meme') { window.__poofMemes.show(); return emit(); }
+  if (S.pending.delete(id)) return emit();  // pressing again cancels a countdown
+  if (S.timer.delay && !isOn(id)) { S.pending.set(id, performance.now() + S.timer.delay * 1000); return emit(); }
+  flip(id);
+}
+const isOn = (id) => S.active === id || S.combo.includes(id);
+function flip(id) {
+  const e = BY_ID[id];
+  if (e.exit) S.active = S.active === id ? null : id;
+  else {
+    S.active = null;  // choosing a power brings you back
+    const i = S.combo.indexOf(id);
+    if (i >= 0) S.combo.splice(i, 1); else { S.combo.push(id); if (S.combo.length > MAX_LAYERS) S.combo.shift(); }
+  }
+  if (isOn(id) && S.timer.off) S.ends.set(id, performance.now() + S.timer.off * 1000); else S.ends.delete(id);
+  emit();
+}
+// start countdowns that are due, and stop effects whose time is up
+function runTimers() {
+  const now = performance.now(); let changed = false;
+  for (const [id, at] of S.pending) if (now >= at) { S.pending.delete(id); if (!isOn(id)) flip(id); }
+  for (const [id, at] of S.ends) {
+    if (isOn(id) && now < at) continue;
+    if (S.active === id) S.active = null;
+    S.combo = S.combo.filter((c) => c !== id);
+    S.ends.delete(id); changed = true;
+  }
+  if (changed) emit();
+}
+const on = (...ids) => ids.some((i) => S.layers.has(i));
+const variant = (id) => S.variant[id] || 0;
+function clearAll() { S.combo = []; S.active = null; S.pending.clear(); S.ends.clear(); emit(); }
 
 // ---------- helpers ----------
 const centre = () => ({ x: (box.x + box.w / 2) * W, y: (box.y + box.h / 2) * H });
@@ -189,7 +299,7 @@ function handSpot(i, fallbackX) {
   const h = S.hands[i];
   if (!h) return { x: W * fallbackX, y: H * .68, r: W * .08 };
   const X = (h[0].x + h[9].x) / 2 * W, Y = (h[0].y + h[9].y) / 2 * H;
-  return { x: X, y: Y, r: Math.max(W * .06, Math.hypot((h[9].x - h[0].x) * W, (h[9].y - h[0].y) * H) * 1.3) };
+  return { x: X, y: Y, r: Math.max(W * .06, Math.hypot((h[9].x - h[0].x) * W, (h[9].y - h[0].y) * H) * 1.3) * S.cal.size };
 }
 // sample the person into particles once, when an exit starts
 function sample(step) {
@@ -351,10 +461,12 @@ const EXIT = {
 function behind(paint) { paint(); x.drawImage(person, 0, 0); }
 const POWER = {
   clones: (k) => behind(() => {
-    for (const [dx, s] of [[-.34, .82], [.34, .82], [-.19, .91], [.19, .91]]) {
-      x.save(); x.translate(dx * W * ease(k), H * (1 - s)); x.scale(s, s); x.translate(W * (1 - s) / 2 / s, 0); x.filter = 'brightness(.8)'; x.globalAlpha = clamp(k * 2); x.drawImage(person, 0, 0); x.restore();
+    const v = variant('clones');
+    const spots = v === 1 ? [[-.3, .88], [.3, .88]] : v === 2 ? [[-.42, .55], [.42, .55], [-.28, .62], [.28, .62], [-.37, .74], [.37, .74], [-.21, .8], [.21, .8]] : [[-.34, .82], [.34, .82], [-.19, .91], [.19, .91]];
+    spots.forEach(([dx, s], i) => {
+      x.save(); x.translate(dx * W * ease(k), H * (1 - s)); x.scale(s, s); x.translate(W * (1 - s) / 2 / s, 0); x.filter = v === 3 ? `hue-rotate(${70 + i * 80}deg) saturate(2)` : 'brightness(.8)'; x.globalAlpha = clamp(k * 2); x.drawImage(person, 0, 0); x.restore();
       smoke((box.x + box.w / 2 + dx) * W, H * .55, S.since / 1.1);
-    }
+    });
   }),
   aura: (k) => {
     x.fillStyle = `rgba(0,0,0,${.3 * k})`; x.fillRect(0, 0, W, H);
@@ -379,25 +491,26 @@ const POWER = {
     x.drawImage(person, 0, 0);
     const h = handSpot(0, .25), r = h.r * ease(k) * (1 + Math.sin(S.t * 20) * .05), Y = h.y - h.r * .4;
     x.save(); x.globalCompositeOperation = 'lighter';
-    glowDot(x, h.x, Y, r * 2.4, 'rgba(20,110,255,.85)');
-    x.strokeStyle = '#bfe8ff'; x.lineWidth = 2;
+    const vo = variant('orb'), oc = ['rgba(20,110,255,.85)','rgba(255,30,60,.85)','rgba(20,220,120,.85)','rgba(150,60,255,.85)'][vo];
+    glowDot(x, h.x, Y, r * 2.4, oc);
+    x.strokeStyle = ['#bfe8ff','#ffc4cc','#c8ffe0','#e2c9ff'][vo]; x.lineWidth = 2;
     for (let i = 0; i < 9; i++) { x.beginPath(); x.ellipse(h.x, Y, r, r * (.2 + rnd(i) * .7), S.t * (3 + i % 3) + i, 0, TAU * .6); x.stroke(); }
-    for (let i = 0; i < 4; i++) { const s = Math.floor(S.t * 15) * 7 + i, a = rnd(s) * TAU; bolt(x, { x: h.x, y: Y }, { x: h.x + Math.cos(a) * r * 2, y: Y + Math.sin(a) * r * 2 }, '#39f', s); }
+    for (let i = 0; i < 4; i++) { const s = Math.floor(S.t * 15) * 7 + i, a = rnd(s) * TAU; bolt(x, { x: h.x, y: Y }, { x: h.x + Math.cos(a) * r * 2, y: Y + Math.sin(a) * r * 2 }, oc, s); }
     x.restore();
   },
   shields: (k) => {
     x.drawImage(person, 0, 0);
     [[0, .22], [1, .78]].forEach(([i, fb]) => {
-      const h = handSpot(i, fb), R = h.r * 1.7 * ease(k);
-      x.save(); x.translate(h.x, h.y); x.globalCompositeOperation = 'lighter'; x.strokeStyle = '#ffab2e'; x.shadowColor = '#f60'; x.shadowBlur = W / 50; x.lineWidth = W / 400;
-      for (const [r, n, dir] of [[1, 0, 1], [.88, 0, 1], [.82, 4, 1], [.82, 4, -1], [.45, 3, 1], [.3, 0, 1]]) {
-        x.save(); x.rotate(S.t * dir * 1.3); x.beginPath();
-        if (!n) x.arc(0, 0, R * r, 0, TAU);
-        else for (let j = 0; j <= n; j++) x[j ? 'lineTo' : 'moveTo'](Math.cos(j / n * TAU) * R * r, Math.sin(j / n * TAU) * R * r);
-        x.stroke(); x.restore();
+      const h = handSpot(i, fb), R = h.r * 1.8 * ease(k);
+      const hex = (cx, cy, r, turn = 0) => { x.beginPath(); for (let j = 0; j < 7; j++) x[j ? 'lineTo' : 'moveTo'](cx + Math.cos(j * TAU / 6 + turn) * r, cy + Math.sin(j * TAU / 6 + turn) * r); x.stroke(); };
+      x.save(); x.translate(h.x, h.y); x.globalCompositeOperation = 'lighter'; x.strokeStyle = ['#6dffe0','#c59bff','#ffd56b','#ff6b81'][variant('shields')]; x.shadowColor = ['#0fb','#83f','#fa0','#f03'][variant('shields')]; x.shadowBlur = W / 55; x.lineWidth = W / 420;
+      hex(0, 0, R, S.t * .5); hex(0, 0, R * .9, -S.t * .7);
+      const s = R * .19;
+      for (let q = -3; q <= 3; q++) for (let r = -3; r <= 3; r++) {
+        const cx = s * 1.5 * q, cy = s * Math.sqrt(3) * (r + q / 2), d = Math.hypot(cx, cy);
+        if (d > R * .7) continue;
+        x.globalAlpha = .2 + .8 * Math.max(0, Math.sin(S.t * 4 - d / R * 7)) ** 3; hex(cx, cy, s * .9);
       }
-      x.rotate(-S.t * .8);
-      for (let j = 0; j < 36; j++) { x.rotate(TAU / 36); x.strokeRect(R * .91, -R * .025, R * .06 * (.4 + rnd(j)), R * .05); }
       x.restore();
     });
   },
@@ -409,7 +522,7 @@ const POWER = {
     for (let i = 0; i < 4; i++) {
       const s = tick * 13 + i * 31; if (rnd(s) > .6 * k + .1) continue;
       const edge = () => ({ x: c.x + (rnd(s + i + 1) - .5) * box.w * W * 1.3, y: (box.y + rnd(s + 2) * box.h) * H });
-      bolt(x, i < 2 ? { x: rnd(s + 3) * W, y: 0 } : edge(), edge(), '#6cf', s);
+      bolt(x, i < 2 ? { x: rnd(s + 3) * W, y: 0 } : edge(), edge(), ['#6cf','#f34','#fc3','#b6f'][variant('lightning')], s);
     }
   },
   armour: (k) => {
@@ -440,7 +553,7 @@ const POWER = {
   },
   neon: (k) => {
     x.fillStyle = `rgba(0,0,12,${.72 * k})`; x.fillRect(0, 0, W, H);
-    x.save(); x.shadowColor = `hsl(${S.t * 70 % 360} 100% 60%)`; x.shadowBlur = W / 35;
+    x.save(); x.shadowColor = `hsl(${[S.t * 70 % 360, 320, 105, 185][variant('neon')]} 100% 60%)`; x.shadowBlur = W / 35;
     for (let i = 0; i < 4; i++) x.drawImage(person, 0, 0);
     x.shadowBlur = W / 100; x.drawImage(person, 0, 0); x.restore();
   },
@@ -456,18 +569,22 @@ const POWER = {
     x.restore();
   },
   coderain: (k) => {
-    x.save(); x.fillStyle = `rgba(0,8,2,${.93 * k})`; x.fillRect(0, 0, W, H);
-    const s = Math.round(W / 55); x.font = `${s}px monospace`;
-    for (let i = 0; i < W / s; i++) {
-      const head = (S.t * (6 + rnd(i) * 10) + rnd(i + 2) * 40) % (H / s + 18);
-      for (let j = 0; j < 16; j++) {
-        const row = Math.floor(head) - j; if (row < 0) continue;
-        x.fillStyle = j ? `rgba(30,255,100,${(1 - j / 16) * k})` : `rgba(220,255,230,${k})`;
-        x.fillText(String.fromCharCode(0x30A0 + Math.floor(rnd(i * 91 + row + (j ? 0 : Math.floor(S.t * 8))) * 96)), i * s, row * s);
+    // data storm: streams of hex digits climbing past you, over a violet grid
+    x.save(); x.fillStyle = `rgba(10,4,28,${.9 * k})`; x.fillRect(0, 0, W, H);
+    x.strokeStyle = `rgba(150,110,255,${.22 * k})`; x.lineWidth = 1; x.beginPath();
+    for (let i = -10; i <= 10; i++) { x.moveTo(W / 2 + i * W * .02, H * .55); x.lineTo(W / 2 + i * W * .16, H); }
+    for (let i = 0; i < 9; i++) { const y = H * .55 + H * .45 * (((i + S.t) % 9) / 9) ** 2; x.moveTo(0, y); x.lineTo(W, y); }
+    x.stroke();
+    const s = Math.round(W / 62); x.font = `bold ${s}px monospace`;
+    for (let i = 0; i < W / s / 1.3; i++) {
+      const head = H + s * 10 - ((S.t * (90 + rnd(i) * 220) + rnd(i + 2) * 2000) % (H + s * 20));
+      for (let j = 0; j < 9; j++) {
+        x.fillStyle = j ? `hsla(${38 + rnd(i) * 14} 100% 60% / ${(1 - j / 9) * k})` : `rgba(255,248,225,${k})`;
+        x.fillText('0123456789ABCDEF'[Math.floor(rnd(i * 91 + j + Math.floor(S.t * 6)) * 16)], i * s * 1.3, head + j * s);
       }
     }
     x.restore();
-    x.save(); x.filter = 'sepia(.6) hue-rotate(60deg)'; x.drawImage(person, 0, 0); x.restore();
+    x.save(); x.shadowColor = '#a78bff'; x.shadowBlur = W / 45; x.globalAlpha = 1; x.drawImage(person, 0, 0); x.restore();
   },
   hole: (k) => {
     x.save(); x.globalAlpha = k;
@@ -500,40 +617,312 @@ const POWER = {
   },
 };
 
+// Dragon: an original serpent that circles you, passing behind and in front.
+function dragon(k) {
+  const dv = variant('dragon');
+  const c = centre(), N = 46, seg = [];
+  const at = (a) => ({ x: c.x + Math.cos(a) * W * .27, y: c.y + Math.sin(a * .53) * H * .2 + Math.sin(a * 3.2) * H * .035, z: Math.sin(a) });
+  const head = S.t * 1.7;
+  for (let i = 0; i < N; i++) { const a = head - i * .085, q = at(a), n = at(a + .05); seg.push({ ...q, i, ang: Math.atan2(n.y - q.y, n.x - q.x), r: H * .052 * (i < 4 ? .9 : 1 - (i / N) ** 1.6 * .9) * (1 + q.z * .28) * ease(k) }); }
+  const body = (s) => {
+    x.save(); x.translate(s.x, s.y); x.rotate(s.ang);
+    if (Math.cos(s.ang) < 0) x.scale(1, -1);
+    x.globalCompositeOperation = 'lighter'; glowDot(x, 0, 0, s.r * 2, 'rgba(0,190,255,.13)', 'rgba(0,190,255,.2)'); x.globalCompositeOperation = 'source-over';
+    const shade = 1 + s.z * .25;
+    x.fillStyle = '#ffb02e'; x.beginPath(); x.moveTo(-s.r * .7, -s.r * .7); x.lineTo(-s.r * .9, -s.r * 1.75); x.lineTo(s.r * .5, -s.r * .8); x.fill();
+    const g = x.createLinearGradient(0, -s.r, 0, s.r); g.addColorStop(0, `hsl(196 90% ${22 * shade}%)`); g.addColorStop(.55, `hsl(178 85% ${40 * shade}%)`); g.addColorStop(1, `hsl(46 95% ${62 * shade}%)`);
+    x.fillStyle = g; x.beginPath(); x.ellipse(0, 0, s.r * 1.25, s.r, 0, 0, TAU); x.fill();
+    x.strokeStyle = 'rgba(190,255,245,.55)'; x.lineWidth = s.r * .09;
+    for (const [dx, dy] of [[-.3, -.35], [.35, -.3], [0, .08]]) { x.beginPath(); x.arc(dx * s.r, dy * s.r, s.r * .34, -1.2, 1.2); x.stroke(); }
+    if (s.i % 9 === 5) { x.strokeStyle = '#1d8f96'; x.lineWidth = s.r * .28; x.beginPath(); x.moveTo(0, s.r * .6); x.quadraticCurveTo(-s.r * .2, s.r * 1.5, s.r * .6, s.r * 1.6); x.stroke(); }
+    if (s.i === N - 1) { x.fillStyle = '#ffb02e'; x.beginPath(); x.moveTo(0, 0); x.quadraticCurveTo(-s.r * 7, -s.r * 7, -s.r * 13, -s.r * 2); x.quadraticCurveTo(-s.r * 7, 0, -s.r * 11, s.r * 6); x.quadraticCurveTo(-s.r * 4, s.r * 4, 0, 0); x.fill(); }
+    x.restore();
+  };
+  const face = (s) => {
+    const r = s.r * 1.35, open = .25 + Math.sin(S.t * 5) * .13;
+    x.save(); x.translate(s.x, s.y); x.rotate(s.ang); if (Math.cos(s.ang) < 0) x.scale(1, -1);
+    x.lineCap = 'round';
+    for (let i = 0; i < 6; i++) { x.fillStyle = i % 2 ? '#ff7a1a' : '#ffc53d'; x.beginPath(); x.moveTo(0, -r * .5 + i * r * .25); x.quadraticCurveTo(-r * 1.6, -r * 1 + i * r * .45 + Math.sin(S.t * 9 + i) * r * .2, -r * 2.4, -r * 1.2 + i * r * .55 + Math.sin(S.t * 7 + i) * r * .3); x.quadraticCurveTo(-r, -r * .2 + i * r * .2, 0, -r * .2 + i * r * .2); x.fill(); }
+    x.strokeStyle = '#f4e3b0'; x.lineWidth = r * .26;
+    for (const o of [0, .55]) { x.beginPath(); x.moveTo(r * (.1 - o), -r * .75); x.quadraticCurveTo(-r * (.6 + o), -r * 2, -r * (1.9 + o), -r * 1.9); x.moveTo(-r * (.65 + o), -r * 1.55); x.lineTo(-r * (.7 + o), -r * 2.35); x.stroke(); }
+    const skin = x.createLinearGradient(0, -r, 0, r); skin.addColorStop(0, '#0d5a70'); skin.addColorStop(.6, '#1fb8a6'); skin.addColorStop(1, '#ffd45a'); x.fillStyle = skin;
+    x.save(); x.rotate(open); x.beginPath(); x.moveTo(-r * .4, r * .1); x.quadraticCurveTo(r * .9, r * .35, r * 1.9, r * .3); x.quadraticCurveTo(r * 1.2, r * .95, -r * .4, r * .75); x.fill();
+    x.fillStyle = '#fff'; for (let i = 0; i < 4; i++) { x.beginPath(); x.moveTo(r * (.7 + i * .28), r * .33); x.lineTo(r * (.8 + i * .28), r * .08); x.lineTo(r * (.92 + i * .28), r * .33); x.fill(); }
+    x.restore(); x.fillStyle = skin;
+    x.beginPath(); x.moveTo(-r * .7, -r * .7); x.quadraticCurveTo(r * .1, -r * 1.35, r * .7, -r * .65); x.quadraticCurveTo(r * 1.4, -r * .45, r * 2.05, -r * .55); x.quadraticCurveTo(r * 2.45, -r * .2, r * 2.15, r * .08); x.quadraticCurveTo(r, r * .02, -r * .2, r * .25); x.quadraticCurveTo(-r, r * .1, -r * .7, -r * .7); x.fill();
+    x.fillStyle = '#fff'; for (let i = 0; i < 4; i++) { x.beginPath(); x.moveTo(r * (.8 + i * .3), r * .02); x.lineTo(r * (.9 + i * .3), r * .32); x.lineTo(r * (1.02 + i * .3), r * .02); x.fill(); }
+    x.strokeStyle = '#ffd766'; x.lineWidth = r * .09;
+    for (const d of [-1, 1]) { x.beginPath(); x.moveTo(r * 1.9, -r * .1); x.bezierCurveTo(r * 2.8, d * r, r * .6, d * r * 1.9 + Math.sin(S.t * 6 + d) * r * .5, -r * 1.4, d * r * 1.5 + Math.sin(S.t * 4 + d) * r * .8); x.stroke(); }
+    x.globalCompositeOperation = 'lighter'; glowDot(x, r * .55, -r * .55, r * .75, 'rgba(255,90,0,.8)', '#fff6c0'); glowDot(x, r * 2.1, r * .15, r * (.4 + open), 'rgba(0,200,255,.5)', 'rgba(200,250,255,.8)');
+    x.restore();
+    x.fillStyle = '#2a0500'; x.beginPath(); x.arc(s.x + Math.cos(s.ang) * r * .55 + Math.sin(s.ang) * r * .55 * (Math.cos(s.ang) < 0 ? -1 : 1), s.y + Math.sin(s.ang) * r * .55 - Math.cos(s.ang) * r * .55 * (Math.cos(s.ang) < 0 ? -1 : 1), r * .08, 0, TAU); x.fill();
+  };
+  const tone = ['none', 'hue-rotate(185deg) saturate(1.3)', 'hue-rotate(75deg)', 'grayscale(.85) brightness(.65) contrast(1.3)'][dv];
+  const order = [...seg].sort((a, b) => a.z - b.z), draw = (s) => { body(s); if (s.i === 0) face(s); };
+  // colouring is slow, so it is done once for a whole half of the dragon
+  const half = (parts) => {
+    if (tone === 'none') return parts.forEach(draw);
+    if (dragonLayer?.width !== W || dragonLayer.height !== H) dragonLayer = canvas(W, H);
+    const main = x; x = ctx2d(dragonLayer); x.clearRect(0, 0, W, H); parts.forEach(draw); x = main;
+    x.save(); x.filter = tone; x.drawImage(dragonLayer, 0, 0); x.restore();
+  };
+  x.fillStyle = `rgba(0,6,20,${.35 * k})`; x.fillRect(0, 0, W, H);
+  half(order.filter((s) => s.z < 0));
+  x.drawImage(person, 0, 0);
+  half(order.filter((s) => s.z >= 0));
+  x.save(); x.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 40; i++) { const u = (S.t * .7 + rnd(i)) % 1, q = seg[(i * 7) % N]; x.globalAlpha = (1 - u) * k; glowDot(x, q.x + (rnd(i + 2) - .5) * W * .08, q.y - u * H * .12, W / 170, '#3df'); }
+  x.restore();
+}
+// Luminous wings, built feather by feather.
+let wingLayer = null, dragonLayer = null;
+function angelWings(k) {
+  const wv = variant('wings');
+  // colours per style: three rows of feathers (inner, outer), the bone and the quill line
+  const [rows3, boneColour, quill] = [
+    [[['#fff8e6', '#e9b45a'], ['#fffdf4', '#f4d79a'], ['#ffffff', '#fff0cc']], '#fff', 'rgba(160,130,80,.55)'],
+    [[['#34343f', '#07070b'], ['#40404e', '#101018'], ['#50505f', '#1b1b26']], '#2b2b36', 'rgba(170,160,220,.4)'],
+    [[['#ffd24a', '#b81404'], ['#ffe27a', '#ee5a0c'], ['#fff2b0', '#ff9a1f']], '#ffe9a0', 'rgba(150,40,0,.5)'],
+    [[['#e9fbff', '#8a5cf0'], ['#f6fdff', '#4fc3ee'], ['#ffffff', '#f7b6ee']], '#f2fdff', 'rgba(80,90,190,.45)']][wv];
+  if (wingLayer?.width !== W || wingLayer.height !== H) wingLayer = canvas(W, H);
+  const w2 = ctx2d(wingLayer); w2.clearRect(0, 0, W, H);
+  const f = S.face || { x: (box.x + box.w * .33) * W, y: box.y * H, w: box.w * W * .34, h: box.h * H * .34 };
+  const u = f.w * ease(k), cx = f.x + f.w / 2, sy = f.y + f.h * 1.55, flap = Math.sin(S.t * 2.4);
+  const feather = (x, X, Y, ang, len, wid, c1, c2) => {
+    x.save(); x.translate(X, Y); x.rotate(ang);
+    const g = x.createLinearGradient(0, 0, len, 0); g.addColorStop(0, c1); g.addColorStop(1, c2); x.fillStyle = g;
+    x.beginPath(); x.moveTo(0, 0); x.bezierCurveTo(len * .25, -wid, len * .8, -wid * .85, len, 0); x.bezierCurveTo(len * .75, wid * .65, len * .25, wid * .7, 0, 0); x.fill();
+    x.strokeStyle = quill; x.lineWidth = Math.max(1, wid * .07); x.beginPath(); x.moveTo(0, 0); x.quadraticCurveTo(len * .5, -wid * .15, len * .93, 0); x.stroke(); x.restore();
+  };
+  x.fillStyle = `rgba(10,6,20,${.3 * k})`; x.fillRect(0, 0, W, H);
+  for (const side of [-1, 1]) {
+    w2.save(); w2.translate(cx + side * u * .55, sy); w2.scale(side, 1); w2.rotate(flap * .13 - .04);
+    const bone = (t) => { const e = { x: u * 1.5, y: -u * 1.35 }, w = { x: u * 2.9, y: -u * (1.25 + flap * .25) }; return t < .5 ? { x: e.x * t * 2, y: e.y * t * 2 - Math.sin(t * TAU) * u * .15 } : { x: e.x + (w.x - e.x) * (t * 2 - 1), y: e.y + (w.y - e.y) * (t * 2 - 1) }; };
+    const rows = [[20, 1.15, 2.5], [17, .72, 1.55], [14, .38, .8]];
+    for (const [r, [n, base, tip]] of rows.entries()) for (let i = n; i >= 0; i--) {
+      const t = i / n, b = bone(t), ang = 1.75 - t * t * 1.75 + Math.sin(S.t * 2.4 - t * 2) * .09;
+      feather(w2, b.x, b.y, ang, u * (base + (tip - base) * t ** 1.5), u * (.13 + base * .06), ...rows3[r]);
+    }
+    w2.strokeStyle = boneColour; w2.lineWidth = u * .13; w2.lineCap = 'round'; w2.beginPath(); for (let i = 0; i <= 20; i++) { const b = bone(i / 20); w2[i ? 'lineTo' : 'moveTo'](b.x, b.y); } w2.stroke();
+    w2.restore();
+  }
+  x.save(); x.shadowColor = ['#ffd98a','#8a4dff','#ff5a00','#8ff'][wv]; x.shadowBlur = W / 45; x.drawImage(wingLayer, 0, 0); x.restore();
+  x.drawImage(person, 0, 0);
+  if (wv === 0) { x.save(); x.strokeStyle = '#ffe9a8'; x.shadowColor = '#fc5'; x.shadowBlur = W / 40; x.lineWidth = f.w * .07; x.globalAlpha = k;
+  x.beginPath(); x.ellipse(cx, f.y - f.h * .55 + Math.sin(S.t * 2) * 4, f.w * .55, f.w * .13, 0, 0, TAU); x.stroke(); x.stroke(); x.restore(); }
+  x.save();
+  for (let i = 0; i < 14; i++) { const v = (S.t * (.09 + rnd(i) * .08) + rnd(i + 4)) % 1; x.globalAlpha = k * (1 - v * .5); feather(x, (rnd(i + 1) * W + Math.sin(S.t * 1.5 + i) * 30), v * H, Math.sin(S.t * 2 + i) * .9 + i, W * .028, W * .006, ...rows3[0]); }
+  x.restore(); x.globalAlpha = 1;
+}
+// Afterimage trail: coloured copies of you from moments ago.
+let trail = [], tick = 0;
+function echo(k) {
+  if (S.since === 0 || (trail[0] && trail[0].c.width !== W >> 1)) trail = [];
+  if (tick++ % 4 === 0) {
+    const c = canvas(W >> 1, H >> 1), g = ctx2d(c);
+    g.drawImage(person, 0, 0, c.width, c.height); g.globalCompositeOperation = 'source-atop'; g.fillStyle = [`hsla(${(tick * 11) % 360} 100% 55% / .72)`, 'rgba(120,220,255,.72)', `hsla(${(tick * 7) % 50} 100% 52% / .75)`, 'rgba(235,240,255,.55)'][variant('echo')]; g.fillRect(0, 0, c.width, c.height);
+    trail.unshift({ c }); if (trail.length > 7) trail.pop();
+  }
+  x.fillStyle = `rgba(4,0,18,${.6 * k})`; x.fillRect(0, 0, W, H);
+  const c = centre();
+  x.save(); x.globalCompositeOperation = 'lighter';
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const s = 1 + i * .025, side = (i % 2 ? 1 : -1) * (i + 1) * W * .024 * ease(k) * (.7 + .3 * Math.sin(S.t * 2.5 + i));
+    x.globalAlpha = .75 * k * (1 - i / 9);
+    x.drawImage(trail[i].c, c.x * (1 - s) + side, H * (1 - s), W * s, H * s);
+  }
+  x.restore(); x.drawImage(person, 0, 0);
+}
+
+// ---------- shader effects ----------
+let small = null, smx, backdrop = null, bdx, backAge = 0, hands2 = [null, null];
+function shader(id, k) {
+  if (!small) { small = canvas(160, 90); smx = ctx2d(small); }
+  if (!backdrop || backdrop.width !== W || backdrop.height !== H) { backdrop = canvas(W, H); bdx = ctx2d(backdrop); backAge = 0; }
+  if (backAge++ % 20 === 0) drawPlate(bdx);
+  smx.clearRect(0, 0, 160, 90); smx.filter = 'blur(5px)'; smx.drawImage(mask, 0, 0, 160, 90); smx.filter = 'none';
+  const list = [0, 1].map((i) => {
+    const real = S.hands[i];
+    if (!real && (i === 1 && S.hands.length || id === 'laser')) { hands2[i] = null; return [0, 0, .1, 0]; }
+    const h = handSpot(i, i ? .8 : .2), prev = hands2[i] || h;
+    const s = hands2[i] = { x: prev.x + (h.x - prev.x) * .45, y: prev.y + (h.y - prev.y) * .45, r: prev.r + (h.r - prev.r) * .3 };
+    return [s.x / W, s.y / H, s.r / H, 1];
+  });
+  const e = S.face?.eyes || [{ x: (box.x + box.w * .43) * W, y: (box.y + box.h * .2) * H }, { x: (box.x + box.w * .57) * W, y: (box.y + box.h * .2) * H }];
+  const image = window.__poofGL.render(id, W, H, [frame, backdrop, mask, small], {
+    uT: S.t % 1000, uK: k, uP: k, uSince: S.since, uAsp: W / H, uBox: [box.x, box.y, box.w, box.h], uH0: list[0], uH1: list[1],
+    uVar: variant(id), uEyes: [e[0].x / W, e[0].y / H, e[1].x / W, e[1].y / H],
+  });
+  if (image) x.drawImage(image, 0, 0, W, H); else x.drawImage(frame, 0, 0);
+}
+Object.assign(POWER, { dragon, wings: angelWings, echo });
+for (const id of ['galaxy', 'cloak', 'hologram', 'frost', 'fire', 'laser', 'aura', 'hole']) POWER[id] = (k) => shader(id, k);
+for (const id of ['melt', 'vortex', 'teleport']) EXIT[id] = (p) => shader(id, p);
+
+// ---------- everyday tools: these stack with each other and with effects ----------
+const roomTools = () => S.tools.blur || S.tools.backdrop || S.tools.spotlight;
+// apply the chosen background treatment to whatever "the room" is
+let roomTmp = null;
+function treatRoom(c) {
+  if (!roomTools()) return;
+  if (S.tools.backdrop) {
+    const im = S.backdrop;
+    if (im) { const k = Math.max(W / im.width, H / im.height); c.drawImage(im, (W - im.width * k) / 2, (H - im.height * k) / 2, im.width * k, im.height * k); }
+    else {
+      const g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#24314f'); g.addColorStop(.55, '#46507a'); g.addColorStop(1, '#1b1f33'); c.fillStyle = g; c.fillRect(0, 0, W, H);
+      glowDot(c, W * .2, H * .2, H * .7, 'rgba(120,160,255,.18)', 'rgba(190,210,255,.3)');
+    }
+  }
+  if (!roomTmp || roomTmp.width !== W || roomTmp.height !== H) roomTmp = canvas(W, H);
+  const r = ctx2d(roomTmp);
+  if (S.tools.blur && !S.tools.backdrop) { r.drawImage(c.canvas, 0, 0); c.save(); c.filter = `blur(${W / 90}px)`; c.drawImage(roomTmp, -W * .03, -H * .03, W * 1.06, H * 1.06); c.restore(); }
+  if (S.tools.spotlight) { c.fillStyle = 'rgba(0,0,0,.55)'; c.fillRect(0, 0, W, H); }
+}
+function cutPerson() {
+  px.globalCompositeOperation = 'source-over'; px.clearRect(0, 0, W, H); px.drawImage(frame, 0, 0);
+  px.globalCompositeOperation = 'destination-in'; px.filter = `blur(${W / 640}px)`; px.drawImage(mask, 0, 0, W, H); px.filter = 'none';
+  px.globalCompositeOperation = 'source-over';
+}
+let luma = 1, meter = null, age = 0;
+function prepare() {
+  if (S.tools.light) {
+    meter ||= canvas(32, 18); const m = ctx2d(meter, { willReadFrequently: true });
+    if (age++ % 15 === 0) {
+      m.drawImage(frame, 0, 0, 32, 18); const d = m.getImageData(0, 0, 32, 18).data; let s = 0;
+      for (let i = 0; i < d.length; i += 4) s += d[i] * .3 + d[i+1] * .59 + d[i+2] * .11;
+      luma = clamp(125 / (s / 576 || 1), 1, 1.9);
+    }
+    const t = ctx2d(tmp); t.clearRect(0, 0, W, H); t.drawImage(frame, 0, 0);
+    fx.save(); fx.filter = `brightness(${luma}) contrast(1.04) saturate(1.08)`; fx.drawImage(tmp, 0, 0); fx.restore();
+  }
+  if (S.tools.privacy) {
+    // fail safe: if the face is not located right now, hide all of you
+    const f = S.face && performance.now() - S.face.at < 500 ? S.face : null;
+    const [bx, by, bw, bh] = f ? [f.x - f.w * .3, f.y - f.h * .5, f.w * 1.6, f.h * 1.85] : hasMask ? [(box.x - .05) * W, (box.y - .05) * H, (box.w + .1) * W, (box.h + .1) * H] : [0, 0, W, H];
+    const t = canvas(14, 14); ctx2d(t).drawImage(frame, bx, by, bw, bh, 0, 0, 14, 14);
+    fx.save(); fx.imageSmoothingEnabled = false; fx.beginPath();
+    if (f) fx.ellipse(bx + bw / 2, by + bh / 2, bw / 2, bh / 2, 0, 0, TAU); else fx.rect(bx, by, bw, bh);
+    fx.clip(); fx.drawImage(t, bx, by, bw, bh); fx.restore();
+  }
+  if (hasMask && roomTools()) {
+    cutPerson(); treatRoom(fx);
+    if (S.tools.spotlight) { const c = centre(); glowDot(fx, c.x, H * .15, H * .8, 'rgba(255,240,200,.14)', 'rgba(255,245,215,.25)'); }
+    fx.drawImage(person, 0, 0);
+  }
+  if (S.tools.soft && hasMask) {
+    cutPerson(); fx.save(); fx.globalAlpha = .38; fx.filter = `blur(${W / 260}px) brightness(1.05)`; fx.drawImage(person, 0, 0); fx.restore();
+  }
+}
+let view = { x: 0, y: 0, k: 1 }, away = 0;
+function finish() {
+  const f = S.tools.framing && S.face && performance.now() - S.face.at < 1500 ? S.face : null;
+  const k = f ? clamp(H * .3 / f.h, 1, 1.9) : 1;
+  const tx0 = f ? clamp(f.x + f.w / 2 - W / k / 2, 0, W - W / k) : 0, ty0 = f ? clamp(f.y + f.h * .85 - H / k / 2, 0, H - H / k) : 0;
+  view.k += (k - view.k) * .06; view.x += (tx0 - view.x) * .06; view.y += (ty0 - view.y) * .06;
+  if (view.k > 1.005) {
+    const t = ctx2d(tmp); t.clearRect(0, 0, W, H); t.drawImage(out, 0, 0);
+    x.drawImage(tmp, Math.min(view.x, W - W / view.k), Math.min(view.y, H - H / view.k), W / view.k, H / view.k, 0, 0, W, H);
+  }
+  if (window.__poofMemes.visible()) {
+    const a = anchor(), k = view.k > 1.005 ? view.k : 1, ox = k > 1 ? view.x : 0, oy = k > 1 ? view.y : 0;
+    window.__poofMemes.draw(x, W, H, { x: (a.x - ox) * k, y: (a.y - oy) * k, w: a.w * k, h: a.h * k });
+  }
+  if (S.tools.brb) {
+    away ||= performance.now(); const s = Math.floor((performance.now() - away) / 1000);
+    x.save(); x.filter = `blur(${W / 30}px) brightness(.45)`; const t = ctx2d(tmp); t.drawImage(out, 0, 0); x.drawImage(tmp, 0, 0); x.restore();
+    x.save(); x.fillStyle = '#fff'; x.textAlign = 'center'; x.font = `600 ${H * .11}px system-ui,sans-serif`; x.fillText('Be right back', W / 2, H * .48);
+    x.font = `${H * .06}px system-ui,sans-serif`; x.fillText(`away ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`, W / 2, H * .6); x.restore();
+  } else away = 0;
+  if (S.tools.tag && S.tag) {
+    x.save(); x.font = `600 ${H * .05}px system-ui,sans-serif`;
+    const w = x.measureText(S.tag).width + H * .08, l = W * .03, t = H * .85;
+    x.fillStyle = 'rgba(14,14,28,.62)'; x.beginPath(); x.roundRect(l, t, w, H * .09, H * .025); x.fill();
+    x.fillStyle = '#8fe3ff'; x.fillRect(l, t + H * .018, H * .008, H * .054);
+    x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(S.tag, l + H * .045, t + H * .047); x.restore();
+  }
+  return out;
+}
+
+// ---------- comedy effects ----------
+let warp = null, roomC = null, maskKeep = null;
+const scratchC = [];
+const defaultFace = () => {
+  const w = box.w * W * .34, x0 = (box.x + box.w * .5) * W - w / 2, y0 = (box.y + .06) * H;
+  return { x: x0, y: y0, w, h: w, eyes: [{ x: x0 + w * .3, y: y0 + w * .4 }, { x: x0 + w * .7, y: y0 + w * .4 }], mouth: { x: x0 + w / 2, y: y0 + w * .8 } };
+};
+// face used for anything worn on the head: tracked, else where you sat during calibration; follows head warps and your fit sliders
+function anchor() {
+  let f = S.face && performance.now() - S.face.at < 1500 ? S.face : S.home || S.face || defaultFace();
+  const cx = f.x + f.w / 2, cy = f.y + f.h / 2, k = S.cal.size, lift = -S.cal.lift * f.h;
+  const map = (p) => {
+    let X = cx + (p.x - cx) * k, Y = cy + (p.y - cy) * k + lift;
+    if (warp) { X = warp.cx + (X - warp.cx) * warp.s; Y = warp.chin + (Y - warp.chin) * warp.s; }
+    return { x: X, y: Y };
+  };
+  const tl = map(f), s = k * (warp ? warp.s : 1);
+  return { x: tl.x, y: tl.y, w: f.w * s, h: f.h * s, eyes: f.eyes.map(map), mouth: map(f.mouth) };
+}
+const fun = window.__poofFun({
+  now: () => ({ x, W, H, S, frame, person, mask, f: anchor() }),
+  scratch: (i) => (scratchC[i]?.width === W && scratchC[i].height === H ? scratchC[i] : (scratchC[i] = canvas(W, H))),
+  room: (c) => { if (!roomC || roomC.width !== W) roomC = canvas(W, H); drawPlate(ctx2d(roomC)); c.drawImage(roomC, 0, 0); },
+  warp: (w) => { warp = w; },
+});
+for (const [id, draw] of Object.entries(fun.DRAW)) POWER[id] = (k) => draw(k, variant(id));
+
 // ---------- frame ----------
 let prevT = 0;
 function render(source, sw, sh) {
   if (!out || Math.abs(W / H - sw / sh) > .01 || (sw <= 1280 && W !== sw)) { size(sw, sh); }
   const now = performance.now() / 1000, dt = Math.min(.2, now - prevT || 0); prevT = now; S.t = now;
   fx.drawImage(source, 0, 0, W, H);
+  runTimers();
 
-  // switch / reverse
-  const info = EFFECTS.find((e) => e.id === S.shown);
+  // vanishing act: switch / reverse
   if (S.shown && S.active !== S.shown) {
-    S.p = Math.max(0, S.p - dt / (info.exit ? 1.6 : .35));
-    if (S.p === 0) { S.shown = null; parts = null; frozen = null; }
+    S.p = Math.max(0, S.p - dt / 1.6);
+    if (S.p === 0) { S.shown = null; parts = null; }
   }
-  if (!S.shown && S.active && hasMask) { S.shown = S.active; S.since = 0; S.p = 0; parts = null; frozen = null; snap = null; }
-  try { analyse(); fillRoom(S.shown ? 4 : 14); } catch (e) { S.error = String(e); }
+  if (!S.shown && S.active && hasMask) { backAge = 0; S.shown = S.active; S.since = 0; S.p = 0; parts = null; snap = null; }
+  // stacked effects fade in and out on their own
+  for (const id of S.combo) if (!S.layers.has(id) && hasMask) { S.layers.set(id, { p: 0, since: 0 }); backAge = 0; if (id === 'timestop') frozen = null; if (id === 'fire' || id === 'laser') hands2 = [null, null]; }
+  for (const [id, l] of S.layers) {
+    if (S.combo.includes(id)) { l.p = Math.min(1, l.p + dt / .6); l.since += dt; }
+    else if ((l.p -= dt / .35) <= 0) S.layers.delete(id);
+  }
+  try { analyse(); fillRoom(S.shown || S.layers.size ? 4 : 14); } catch (e) { S.error = String(e); }
 
   x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
-  if (!S.shown || !hasMask) { x.drawImage(frame, 0, 0); return out; }
-  px.globalCompositeOperation = 'source-over'; px.clearRect(0, 0, W, H); px.drawImage(frame, 0, 0);
-  px.globalCompositeOperation = 'destination-in'; px.filter = `blur(${W / 640}px)`; px.drawImage(mask, 0, 0, W, H); px.filter = 'none';
+  prepare();
+  warp = null;
+  if (!hasMask || (!S.shown && !S.layers.size)) { x.drawImage(frame, 0, 0); return finish(); }
 
-  const e = EFFECTS.find((q) => q.id === S.shown);
-  if (S.active === S.shown) { S.since += dt; S.p = Math.min(1, S.p + dt / (e.exit ? 2.2 : .6)); }
-  if (e.exit) {
+  if (S.shown) {
+    cutPerson();
+    if (S.active === S.shown) { S.since += dt; S.p = Math.min(1, S.p + dt / 2.2); }
     if (!snap) { snap = canvas(W, H); ctx2d(snap, { willReadFrequently: true }).drawImage(person, 0, 0); }
-    if (S.p < .02) x.drawImage(frame, 0, 0); else { drawPlate(x); EXIT[e.id](S.p); }
-  } else {
-    x.drawImage(frame, 0, 0); POWER[e.id](S.p);
+    if (S.p < .02) { backAge = 0; x.drawImage(frame, 0, 0); } else { drawPlate(x); EXIT[S.shown](S.p); }
+    return finish();
   }
-  return out;
+  // each layer works on the picture made by the ones below it
+  const stack = ORDER.filter((id) => S.layers.has(id)), { p, since } = S;
+  // the head effects reshape the mask for this frame only
+  const reshaped = S.layers.has('bighead') || S.layers.has('pinhead');
+  if (reshaped) { maskKeep ||= canvas(1, 1); maskKeep.width = mask.width; maskKeep.height = mask.height; ctx2d(maskKeep).drawImage(mask, 0, 0); }
+  stack.forEach((id, n) => {
+    if (n) { fx.drawImage(out, 0, 0); x.clearRect(0, 0, W, H); }
+    cutPerson();
+    const l = S.layers.get(id); S.p = l.p; S.since = l.since;
+    x.save(); x.drawImage(frame, 0, 0); POWER[id](l.p); x.restore();
+  });
+  S.p = p; S.since = since;
+  if (reshaped) { mx.clearRect(0, 0, mask.width, mask.height); mx.drawImage(maskKeep, 0, 0); }
+  return finish();
 }
 
 // ---------- camera pipeline ----------
 function process(track, getAssets) {
+  camera = track; S.locked = false;
   load(getAssets);
   out = null;
   let stopped = false;
@@ -576,5 +965,5 @@ function process(track, getAssets) {
   return t;
 }
 
-window.Poofcam = { snapped, gestures, EFFECTS, state: S, toggle, process, captureRoom, output: () => out };
+window.Poofcam = { variants: fun.VARIANTS, clearAll, captureFace: () => { S.home = S.face ? { ...S.face } : null; return S.home; }, TOOLS: [['blur','Blur background'], ['backdrop','Backdrop'], ['spotlight','Spotlight'], ['light','Low-light fix'], ['soft','Soft focus'], ['framing','Auto frame'], ['privacy','Hide face'], ['tag','Name tag'], ['brb','Be right back']], EFFECTS, state: S, toggle, process, captureRoom, canLock, lockCamera, exposure: () => gain, output: () => out };
 })();
